@@ -453,7 +453,7 @@ function buildDbShim(fsDb){
   var SUPERADMIN_EMAILS = ['villaltawilim@gmail.com'];
   // Súbela cada vez que se publique un cambio importante: 1.0, 1.1 ... 1.9, luego 2.0, 2.1, etc.
   // El propio sistema detecta sola la versión nueva la próxima vez que entres a Licencias.
-  var APP_VERSION = '1.9';
+  var APP_VERSION = '2.0';
   var versionAutoRegistrada = false;
   // Número de WhatsApp de soporte (pagos de licencia y ayuda): lo configura el superadmin desde
   // Licencias, en state.configSoporte.whatsapp. Aquí solo se da formato y se arma el enlace.
@@ -1155,15 +1155,28 @@ function buildDbShim(fsDb){
     if(pagoMensual) return { estado: 'cubierto', monto: pagoMensual.totalNeto };
     return { estado: 'pendiente' };
   }
-  // La quincena 2 no se puede pagar antes que la quincena 1 del mismo mes (el orden importa, aunque
-  // sea la misma plata vista en partes). Solo aplica cuando se quiere pagar 'quincena2' de verdad;
-  // si ya hay un pago mensual, estadoCoberturaPeriodo ya lo marca como 'cubierto' antes de llegar aquí.
-  function faltaQuincena1(empleadoId, fechaISO){
-    var ym = fechaISO.slice(0,7);
-    var q1Pagada = state.pagos.some(function(p){
-      return p.empleadoId === empleadoId && p.estado === 'pagado' && p.periodoTipo === 'quincena1' && (p.fechaPago||'').slice(0,7) === ym;
-    });
-    return !q1Pagada;
+  // Fecha "representativa" de un slot quincenal, para poder preguntarle a estadoCoberturaPeriodo si
+  // ya se pagó: día 15 para la quincena 1, último día del mes para la quincena 2.
+  function fechaRepresentativaSlot(anio, mes, slot){
+    if(slot === 1) return anio+'-'+String(mes).padStart(2,'0')+'-15';
+    var ultimoDia = new Date(anio, mes, 0).getDate();
+    return anio+'-'+String(mes).padStart(2,'0')+'-'+String(ultimoDia).padStart(2,'0');
+  }
+  // Si se quiere pagar la quincena 2, exige que la quincena 1 DEL MISMO MES ya esté pagada.
+  // Antes esto escaneaba varios meses hacia atrás para "adivinar" el periodo vencido, pero eso
+  // terminaba marcando como pendientes meses viejos sin ningún pago registrado en el sistema
+  // (antes de que la empresa empezara a usarlo, o simplemente sin historial cargado), arrastrando
+  // al usuario a periodos que nunca debía pagar. El selector de fecha ya permite elegir cualquier
+  // mes directamente, así que aquí solo se exige el orden dentro del mismo mes.
+  function periodoPendienteAnterior(emp, fechaObjetivo, periodoObjetivo){
+    if(periodoObjetivo !== 'quincena2') return null;
+    var d = new Date(fechaObjetivo + 'T00:00:00');
+    var fechaRep = fechaRepresentativaSlot(d.getFullYear(), d.getMonth()+1, 1);
+    var cobertura = estadoCoberturaPeriodo(emp && emp.id, fechaRep, 'quincena1');
+    if(cobertura.estado === 'pendiente'){
+      return { periodoTipo: 'quincena1', fecha: fechaRep, etiqueta: periodoEtiqueta(fechaRep, 'quincena1') };
+    }
+    return null;
   }
   // periodoEtiqueta() se guarda tal cual en los pagos y se usa para comparar "¿ya se pagó este
   // periodo?", así que su formato no debe cambiar. Esta función solo cambia cómo se VE en pantalla.
@@ -3012,9 +3025,16 @@ function buildDbShim(fsDb){
       return p.empresaId === state.empresaActualId && p.estado === 'pendiente' && p.fechaLimitePago;
     }).sort(function(a,b){ return (a.fechaLimitePago||'').localeCompare(b.fechaLimitePago||''); });
 
+    var pendientesAnteriorNom = state.pagosCargados ? sueldosPendientesPeriodoAnterior() : { empleados: [] };
+
     el.innerHTML =
       '<div class="view-head"><h1>Nómina</h1><p>'+state.pagos.filter(function(p){return p.empresaId===state.empresaActualId && p.estado!=='no_aplica';}).length+' pagos registrados</p></div>' +
       subTabsHtml +
+      (pendientesAnteriorNom.empleados.length ?
+        '<div class="banner" style="background:#FDECEC;color:#B3261E;font-weight:600;">⚠️ Tiene sueldos pendientes de pagar: '+pendientesAnteriorNom.empleados.length+' de '+esc(etiquetaLegible(pendientesAnteriorNom.etiqueta))+' (' +
+          pendientesAnteriorNom.empleados.map(function(e){ return esc(e.nombre); }).join(', ') +
+        ')<button class="btn btn-danger btn-block" id="nom-pagar-vencidos" style="margin-top:8px;">Pagar sueldos vencidos</button></div>'
+        : '') +
       '<button class="btn btn-primary btn-block" id="nom-pagar-sueldos" style="margin-bottom:8px;">Pagar sueldos</button>' +
       '<button class="btn btn-secondary btn-block" id="nom-registrar-pago" style="margin-bottom:12px;">+ Registrar pago</button>' +
       '<div class="section-title" style="margin-top:0;"><h2>Reportes</h2></div>' +
@@ -3041,12 +3061,34 @@ function buildDbShim(fsDb){
     document.getElementById('pago-search').addEventListener('input', function(e){ state.filters.pagosQuery = e.target.value; renderNomina(); });
     el.querySelectorAll('.filter-chips .chip').forEach(function(c){ c.addEventListener('click', function(){ state.filters.pagosEstado = c.dataset.val; renderNomina(); }); });
     document.getElementById('nom-pagar-sueldos').addEventListener('click', function(){ openPagarSueldos(); });
+    var pagarVencidosBtn = document.getElementById('nom-pagar-vencidos');
+    if(pagarVencidosBtn) pagarVencidosBtn.addEventListener('click', function(){ openPagarSueldos(pendientesAnteriorNom.periodo, pendientesAnteriorNom.fecha); });
     document.getElementById('nom-registrar-pago').addEventListener('click', openPagoForm);
     document.getElementById('exportar-nomina-btn').addEventListener('click', openExportarNomina);
     document.getElementById('planilla-igss-btn').addEventListener('click', openPlanillaIGSS);
     document.getElementById('reporte-anual-btn').addEventListener('click', openReporteAnualFiscal);
     document.getElementById('pagar-bono14-btn').addEventListener('click', function(){ openPagarAnual('bono14'); });
     document.getElementById('pagar-aguinaldo-btn').addEventListener('click', function(){ openPagarAnual('aguinaldo'); });
+
+    // Avisa con una ventana emergente (no solo el mensaje fijo en la página) la primera vez que
+    // entra a Nómina en esta sesión si hay sueldos vencidos sin pagar, para que no pase
+    // desapercibido entre los demás botones.
+    if(pendientesAnteriorNom.empleados.length && !state.avisoVencidoMostrado){
+      state.avisoVencidoMostrado = true;
+      setTimeout(function(){
+        openSheet('Sueldos pendientes de pagar',
+          '<div class="banner" style="background:#FDECEC;color:#B3261E;font-weight:600;">⚠️ Tiene sueldos pendientes de pagar: '+pendientesAnteriorNom.empleados.length+' de '+esc(etiquetaLegible(pendientesAnteriorNom.etiqueta))+' (' +
+            pendientesAnteriorNom.empleados.map(function(e){ return esc(e.nombre); }).join(', ') +
+          ')</div>' +
+          '<button class="btn btn-danger btn-block" id="popup-pagar-vencidos" style="margin-top:14px;">Pagar sueldos vencidos</button>',
+          function(root){
+            root.querySelector('#popup-pagar-vencidos').addEventListener('click', function(){
+              closeSheet();
+              setTimeout(function(){ openPagarSueldos(pendientesAnteriorNom.periodo, pendientesAnteriorNom.fecha); }, 230);
+            });
+          });
+      }, 300);
+    }
 
     if(pendientesConPlazo.length){
       var despidosWrap = document.getElementById('despidos-wrap');
@@ -3597,8 +3639,11 @@ function buildDbShim(fsDb){
         var igssOn = empIgssActivo(emp), isrOn = empIsrActivo(emp);
         var diasInfo = calcularDiasTrabajados(emp.fechaIngreso, fecha, periodo);
         var b = calcularDesglose(emp.salarioBase, emp.bonificacion!=null?emp.bonificacion:DEFAULT_BONIFICACION, periodo, round2(manualOtras+loanSum), igssOn, isrOn, empFraccionQuincena1(emp), diasInfo, empBonoPeriodo(emp), empIgssPeriodo(emp), emp.igssMontoManual);
-        if(periodo === 'quincena2' && estado === 'pagado' && faltaQuincena1(emp.id, fecha)){
-          toast('Primero debes pagar la Quincena 1 de este mes antes de registrar la Quincena 2', true); return;
+        if(estado === 'pagado'){
+          var pendienteAnteriorForm = periodoPendienteAnterior(emp, fecha, periodo);
+          if(pendienteAnteriorForm){
+            toast('Primero debes liquidar '+etiquetaLegible(pendienteAnteriorForm.etiqueta)+' antes de registrar este pago', true); return;
+          }
         }
         var comp = estado === 'pagado' ? comprobante.getData() : null;
         if(estado === 'pagado' && !comp){ toast('Firma o adjunta la boleta de depósito', true); return; }
@@ -3895,21 +3940,21 @@ function buildDbShim(fsDb){
           var pagado = info.cobertura.estado === 'pagado';
           var cubierto = info.cobertura.estado === 'cubierto';
           var parcial = info.cobertura.estado === 'parcial';
-          var bloqueadoSinQ1 = !pagado && !cubierto && !parcial && ctx.periodo === 'quincena2' && faltaQuincena1(e.id, ctx.fecha);
+          var pendienteAnterior = (!pagado && !cubierto && !parcial) ? periodoPendienteAnterior(e, ctx.fecha, ctx.periodo) : null;
           if(pagado || cubierto) pagados++;
           var monto = pagado ? info.pagoExistente.totalNeto : (cubierto ? info.cobertura.monto : info.b.totalNeto);
           var notaCobertura = cubierto
             ? (ctx.periodo === 'mensual' ? ' · ya pagado por quincenas' : ' · ya pagado de forma mensual')
-            : (parcial ? ' · '+info.cobertura.mensaje : (bloqueadoSinQ1 ? ' · falta pagar la Quincena 1 primero' : ''));
+            : (parcial ? ' · '+info.cobertura.mensaje : (pendienteAnterior ? ' · falta pagar '+esc(etiquetaLegible(pendienteAnterior.etiqueta))+' primero' : ''));
           var subLabel = esc(e.puesto||'') + (info.diasInfo ? ' · '+info.diasInfo.diasTrabajados+'/'+info.diasInfo.diasPeriodo+' días' : '') + notaCobertura;
           return '<div class="ledger-row pay-row">' +
             '<span class="status-bar '+((pagado||cubierto)?'good':'warning')+'"></span>' +
             '<span class="row-main"><span class="title">'+esc(e.nombre)+'</span><span class="sub">'+subLabel+'</span></span>' +
-            '<span class="row-amount"><span class="amt">'+((parcial||bloqueadoSinQ1)?'—':fmtQ(monto))+'</span></span>' +
+            '<span class="row-amount"><span class="amt">'+((parcial||pendienteAnterior)?'—':fmtQ(monto))+'</span></span>' +
             (pagado
               ? '<button class="btn btn-secondary row-action ver-firma-btn" data-emp="'+e.id+'">Ver firma</button>'
-              : bloqueadoSinQ1
-                ? '<span class="pill pendiente">Falta Q1</span>'
+              : pendienteAnterior
+                ? '<button class="btn btn-danger row-action liquidar-anterior-btn" data-emp="'+e.id+'" data-periodo="'+pendienteAnterior.periodoTipo+'" data-fecha="'+pendienteAnterior.fecha+'">Liquidar '+esc(etiquetaLegible(pendienteAnterior.etiqueta))+'</button>'
               : cubierto
                 ? '<span class="pill pagado">Cubierto</span>'
                 : parcial
@@ -3936,6 +3981,14 @@ function buildDbShim(fsDb){
           btn.addEventListener('click', function(){
             var emp = activos.find(function(e){ return e.id === btn.dataset.emp; });
             if(emp) renderAlertaPrestamos(emp);
+          });
+        });
+        content.querySelectorAll('.liquidar-anterior-btn').forEach(function(btn){
+          btn.addEventListener('click', function(){
+            ctx.periodo = btn.dataset.periodo;
+            ctx.fecha = btn.dataset.fecha;
+            renderList();
+            toast('Mostrando '+etiquetaLegible(periodoEtiqueta(ctx.fecha, ctx.periodo))+' — liquida esto primero');
           });
         });
         content.querySelectorAll('.ver-firma-btn').forEach(function(btn){
