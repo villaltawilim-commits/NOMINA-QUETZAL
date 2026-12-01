@@ -453,7 +453,7 @@ function buildDbShim(fsDb){
   var SUPERADMIN_EMAILS = ['villaltawilim@gmail.com'];
   // Súbela cada vez que se publique un cambio importante: 1.0, 1.1 ... 1.9, luego 2.0, 2.1, etc.
   // El propio sistema detecta sola la versión nueva la próxima vez que entres a Licencias.
-  var APP_VERSION = '1.7';
+  var APP_VERSION = '1.8';
   var versionAutoRegistrada = false;
   // Número de WhatsApp de soporte (pagos de licencia y ayuda): lo configura el superadmin desde
   // Licencias, en state.configSoporte.whatsapp. Aquí solo se da formato y se arma el enlace.
@@ -1146,6 +1146,16 @@ function buildDbShim(fsDb){
     if(pagoMismaQuincena) return { estado: 'pagado', pago: pagoMismaQuincena };
     if(pagoMensual) return { estado: 'cubierto', monto: pagoMensual.totalNeto };
     return { estado: 'pendiente' };
+  }
+  // La quincena 2 no se puede pagar antes que la quincena 1 del mismo mes (el orden importa, aunque
+  // sea la misma plata vista en partes). Solo aplica cuando se quiere pagar 'quincena2' de verdad;
+  // si ya hay un pago mensual, estadoCoberturaPeriodo ya lo marca como 'cubierto' antes de llegar aquí.
+  function faltaQuincena1(empleadoId, fechaISO){
+    var ym = fechaISO.slice(0,7);
+    var q1Pagada = state.pagos.some(function(p){
+      return p.empleadoId === empleadoId && p.estado === 'pagado' && p.periodoTipo === 'quincena1' && (p.fechaPago||'').slice(0,7) === ym;
+    });
+    return !q1Pagada;
   }
   // periodoEtiqueta() se guarda tal cual en los pagos y se usa para comparar "¿ya se pagó este
   // periodo?", así que su formato no debe cambiar. Esta función solo cambia cómo se VE en pantalla.
@@ -3579,6 +3589,9 @@ function buildDbShim(fsDb){
         var igssOn = empIgssActivo(emp), isrOn = empIsrActivo(emp);
         var diasInfo = calcularDiasTrabajados(emp.fechaIngreso, fecha, periodo);
         var b = calcularDesglose(emp.salarioBase, emp.bonificacion!=null?emp.bonificacion:DEFAULT_BONIFICACION, periodo, round2(manualOtras+loanSum), igssOn, isrOn, empFraccionQuincena1(emp), diasInfo, empBonoPeriodo(emp), empIgssPeriodo(emp), emp.igssMontoManual);
+        if(periodo === 'quincena2' && estado === 'pagado' && faltaQuincena1(emp.id, fecha)){
+          toast('Primero debes pagar la Quincena 1 de este mes antes de registrar la Quincena 2', true); return;
+        }
         var comp = estado === 'pagado' ? comprobante.getData() : null;
         if(estado === 'pagado' && !comp){ toast('Firma o adjunta la boleta de depósito', true); return; }
         var data = Object.assign({
@@ -3874,18 +3887,21 @@ function buildDbShim(fsDb){
           var pagado = info.cobertura.estado === 'pagado';
           var cubierto = info.cobertura.estado === 'cubierto';
           var parcial = info.cobertura.estado === 'parcial';
+          var bloqueadoSinQ1 = !pagado && !cubierto && !parcial && ctx.periodo === 'quincena2' && faltaQuincena1(e.id, ctx.fecha);
           if(pagado || cubierto) pagados++;
           var monto = pagado ? info.pagoExistente.totalNeto : (cubierto ? info.cobertura.monto : info.b.totalNeto);
           var notaCobertura = cubierto
             ? (ctx.periodo === 'mensual' ? ' · ya pagado por quincenas' : ' · ya pagado de forma mensual')
-            : (parcial ? ' · '+info.cobertura.mensaje : '');
+            : (parcial ? ' · '+info.cobertura.mensaje : (bloqueadoSinQ1 ? ' · falta pagar la Quincena 1 primero' : ''));
           var subLabel = esc(e.puesto||'') + (info.diasInfo ? ' · '+info.diasInfo.diasTrabajados+'/'+info.diasInfo.diasPeriodo+' días' : '') + notaCobertura;
           return '<div class="ledger-row pay-row">' +
             '<span class="status-bar '+((pagado||cubierto)?'good':'warning')+'"></span>' +
             '<span class="row-main"><span class="title">'+esc(e.nombre)+'</span><span class="sub">'+subLabel+'</span></span>' +
-            '<span class="row-amount"><span class="amt">'+(parcial?'—':fmtQ(monto))+'</span></span>' +
+            '<span class="row-amount"><span class="amt">'+((parcial||bloqueadoSinQ1)?'—':fmtQ(monto))+'</span></span>' +
             (pagado
               ? '<button class="btn btn-secondary row-action ver-firma-btn" data-emp="'+e.id+'">Ver firma</button>'
+              : bloqueadoSinQ1
+                ? '<span class="pill pendiente">Falta Q1</span>'
               : cubierto
                 ? '<span class="pill pagado">Cubierto</span>'
                 : parcial
