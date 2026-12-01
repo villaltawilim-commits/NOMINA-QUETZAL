@@ -453,7 +453,7 @@ function buildDbShim(fsDb){
   var SUPERADMIN_EMAILS = ['villaltawilim@gmail.com'];
   // Súbela cada vez que se publique un cambio importante: 1.0, 1.1 ... 1.9, luego 2.0, 2.1, etc.
   // El propio sistema detecta sola la versión nueva la próxima vez que entres a Licencias.
-  var APP_VERSION = '1.8';
+  var APP_VERSION = '1.9';
   var versionAutoRegistrada = false;
   // Número de WhatsApp de soporte (pagos de licencia y ayuda): lo configura el superadmin desde
   // Licencias, en state.configSoporte.whatsapp. Aquí solo se da formato y se arma el enlace.
@@ -666,7 +666,15 @@ function buildDbShim(fsDb){
     var parts = String(name||"?").trim().split(/\s+/);
     return ((parts[0]||"")[0]||"?").toUpperCase() + ((parts[1]||"")[0]||"").toUpperCase();
   }
-  function todayISO(){ return new Date().toISOString().slice(0,10); }
+  // OJO: nunca usar new Date().toISOString() para "hoy" — eso da la fecha en UTC, y Guatemala está
+  // 6 horas atrás. De noche (después de las 6pm aprox.), toISOString() ya muestra el día siguiente
+  // (o el mes siguiente, si cae a fin de mes) aunque para el usuario todavía sea "hoy". Por eso esto
+  // usa los componentes LOCALES de Date (getFullYear/getMonth/getDate), igual que en el resto del
+  // código para fechas "de hoy".
+  function todayISO(){
+    var d = new Date();
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  }
   function fechaLarga(fechaISO){
     if(!fechaISO) return '';
     var d = new Date(fechaISO + 'T00:00:00');
@@ -4830,10 +4838,11 @@ function buildDbShim(fsDb){
         if(!meses || meses < 1){ toast('Indica cuántos meses de prueba quieres dar', true); return; }
         var d = new Date();
         d.setMonth(d.getMonth() + meses);
-        root.querySelector('#lic-vence').value = d.toISOString().slice(0,10);
+        var fechaCalculada = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+        root.querySelector('#lic-vence').value = fechaCalculada;
         var pruebaRadio = root.querySelector('input[name=lic-tipo][value=prueba]');
         if(pruebaRadio) pruebaRadio.checked = true;
-        toast('Fecha calculada: '+d.toISOString().slice(0,10)+' — recuerda guardar');
+        toast('Fecha calculada: '+fechaCalculada+' — recuerda guardar');
       });
       root.querySelector('#lic-submit').addEventListener('click', function(){
         var esPrueba = root.querySelector('input[name=lic-tipo]:checked').value === 'prueba';
