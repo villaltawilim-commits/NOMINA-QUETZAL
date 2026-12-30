@@ -453,7 +453,7 @@ function buildDbShim(fsDb){
   var SUPERADMIN_EMAILS = ['villaltawilim@gmail.com'];
   // Súbela cada vez que se publique un cambio importante: 1.0, 1.1 ... 1.9, luego 2.0, 2.1, etc.
   // El propio sistema detecta sola la versión nueva la próxima vez que entres a Licencias.
-  var APP_VERSION = '2.0';
+  var APP_VERSION = '2.1';
   var versionAutoRegistrada = false;
   // Número de WhatsApp de soporte (pagos de licencia y ayuda): lo configura el superadmin desde
   // Licencias, en state.configSoporte.whatsapp. Aquí solo se da formato y se arma el enlace.
@@ -1211,7 +1211,6 @@ function buildDbShim(fsDb){
     actividadEmpresasAdmin: [], // {id: empresaId, ultimaActividad, ultimoUsuario, diasActivos}
     featuresAdmin: [],
     codigosEmpresaAdmin: [],
-    configSuperadmin: undefined, // undefined = aún no llega de Firestore (solo aplica al superadmin)
     configSoporte: {}, // {whatsapp: '50212345678'} — lo configura el superadmin desde Licencias
     configLicencias: {}, // {mesesPrueba: 1} — cuántos meses de prueba se dan solos a cada empresa nueva
     chatAyuda: [], // historial del Centro de ayuda en esta sesión (no se guarda en Firestore)
@@ -1328,11 +1327,6 @@ function buildDbShim(fsDb){
         render();
       }, function(err){ toast('No se pudo sincronizar actualizaciones (admin): ' + err.code, true); }));
 
-      unsubscribes.push(db.collection('configSuperadmin').doc(state.authUser.uid).onSnapshot(function(snap){
-        state.configSuperadmin = snap.exists ? snap.data() : {};
-        checkProfileAndRender();
-        render();
-      }, function(err){ toast('No se pudo sincronizar tu configuración: ' + err.code, true); }));
     }
   }
 
@@ -1630,76 +1624,12 @@ function buildDbShim(fsDb){
     document.getElementById('vc-salir').addEventListener('click', function(){ signOut(auth); });
   }
 
-  // Verificación en dos pasos por correo (solo superadmin): se envía un código de 6 dígitos por
-  // correo (Cloud Function + Gmail) y se escribe en la misma pantalla, sin importar en qué
-  // dispositivo se lea el correo — no requiere abrir ningún enlace ni usar el mismo navegador.
-  var codigoDosPasosEnviadoPara = null;
-
-  async function enviarCodigoDosPasos(manual){
-    var email = state.authUser.email;
-    // checkProfileAndRender() puede dispararse varias veces casi al mismo tiempo (Firestore
-    // entrega la primera lectura del caché y luego otra vez del servidor), así que la marca de
-    // "ya se está enviando" debe ponerse ANTES de la llamada async, no después de que responda,
-    // o si no cada disparo alcanza a mandar su propio correo con un código distinto.
-    if(!manual){
-      if(codigoDosPasosEnviadoPara === email) return;
-      codigoDosPasosEnviadoPara = email;
-    }
-    try{
-      await httpsCallable(functionsInstance, 'enviarCodigo2FA')();
-      if(manual) toast('Te reenviamos el código');
-    }catch(e){
-      if(!manual) codigoDosPasosEnviadoPara = null;
-      toast('No se pudo enviar el código: '+(e.code||e.message||''), true);
-    }
-  }
-
-  function showConfirmacionDosPasos(){
-    var email = state.authUser.email;
-    showAuthScreen(
-      '<div class="mark-big">🧾 Nómina Quetzal</div>' +
-      '<p class="tag">Verificación en dos pasos</p>' +
-      '<div class="auth-card">' +
-        '<p style="margin:0 0 14px;">Te enviamos un código de 6 dígitos a <strong>'+esc(email)+'</strong>. Escríbelo aquí abajo.</p>' +
-        '<div class="field"><label for="dp-codigo">Código</label><input id="dp-codigo" type="text" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code"/></div>' +
-        '<button class="btn btn-primary btn-block" id="dp-confirmar">Confirmar</button>' +
-        '<button class="btn btn-secondary btn-block" id="dp-reenviar" style="margin-top:8px;">Reenviar código</button>' +
-        '<button class="btn btn-ghost btn-block" id="dp-salir" style="margin-top:8px;">Cerrar sesión</button>' +
-      '</div>'
-    );
-    document.getElementById('dp-confirmar').addEventListener('click', async function(){
-      var codigo = document.getElementById('dp-codigo').value.trim();
-      if(!/^\d{6}$/.test(codigo)){ toast('Escribe el código de 6 dígitos', true); return; }
-      try{
-        await httpsCallable(functionsInstance, 'verificarCodigo2FA')({ codigo: codigo });
-        marcarDosPasosConfirmado();
-        checkProfileAndRender();
-      }catch(e){ toast(e.message || 'Código incorrecto', true); }
-    });
-    document.getElementById('dp-reenviar').addEventListener('click', function(){ enviarCodigoDosPasos(true); });
-    document.getElementById('dp-salir').addEventListener('click', function(){ signOut(auth); });
-
-    if(codigoDosPasosEnviadoPara !== email){ enviarCodigoDosPasos(false); }
-  }
-
-  function dosPasosConfirmadoEnEstaSesion(){
-    try{ return sessionStorage.getItem('dosPasosOk_' + state.authUser.uid) === '1'; }catch(e){ return false; }
-  }
-  function marcarDosPasosConfirmado(){
-    try{ sessionStorage.setItem('dosPasosOk_' + state.authUser.uid, '1'); }catch(e){}
-  }
-
   function checkProfileAndRender(){
     if(!state.authUser) return;
     if(state.miEquipoDoc === undefined) return; // aún no llega nuestro propio documento
-    if(esSuperadmin() && state.configSuperadmin === undefined) return; // aún no llega nuestra configuración
     var miDoc = state.miEquipoDoc;
     if(miDoc){
       if(miDoc.activo === false){ showCuentaDesactivada(); return; }
-      if(esSuperadmin() && state.configSuperadmin && state.configSuperadmin.dosPasosEmail === true && !dosPasosConfirmadoEnEstaSesion()){
-        showConfirmacionDosPasos();
-        return;
-      }
       state.session = { id: miDoc.id, nombre: miDoc.nombre, rol: miDoc.rol };
       document.getElementById('auth-screen').hidden = true;
       document.getElementById('main-shell').hidden = false;
@@ -1717,14 +1647,10 @@ function buildDbShim(fsDb){
       initFirestoreListeners();
       checkProfileAndRender();
     } else {
-      var uidSaliente = state.authUser && state.authUser.uid;
-      try{ if(uidSaliente) sessionStorage.removeItem('dosPasosOk_' + uidSaliente); }catch(e0){}
-      codigoDosPasosEnviadoPara = null;
       teardownFirestoreListeners();
       state.authUser = null;
       state.session = null;
       state.miEquipoDoc = undefined;
-      state.configSuperadmin = undefined;
       state.empleados = []; state.pagos = []; state.prestamos = []; state.comisiones = []; state.documentos = [];
       state.equipo = []; state.empresas = []; state.empresaActualId = null; state.licencia = null;
       state.todasEmpresasAdmin = []; state.todasLicenciasAdmin = []; state.actividadEmpresasAdmin = []; state.codigosEmpresaAdmin = []; state.featuresAdmin = []; state.invitaciones = []; state.empleadosMultiEmpresa = []; state.vacaciones = [];
@@ -4746,9 +4672,7 @@ function buildDbShim(fsDb){
             '<span class="row-main"><span class="title" style="font-family:\'Courier New\',monospace;letter-spacing:.05em;">'+esc(c.id)+'</span><span class="sub">Sin usar</span></span>' +
             '<button class="icon-btn ce-borrar" data-id="'+c.id+'" title="Eliminar código"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>';
         }).join('') + '</div>'
-      ) +
-      '<div class="section-title"><h2>Seguridad de mi cuenta</h2></div>' +
-      '<div class="ledger" id="seguridad-cuenta-wrap"></div>';
+      );
     var wrap = document.getElementById('licencias-wrap');
     if(empresas.length === 0){
       wrap.innerHTML = '<div class="empty-state">Aún no hay empresas registradas</div>';
@@ -4787,29 +4711,6 @@ function buildDbShim(fsDb){
       });
     });
 
-    renderSeguridadCuenta();
-  }
-
-  function renderSeguridadCuenta(){
-    var wrap = document.getElementById('seguridad-cuenta-wrap');
-    if(!wrap) return;
-    var activa = !!(state.configSuperadmin && state.configSuperadmin.dosPasosEmail === true);
-    wrap.innerHTML =
-      '<div class="ledger-row" style="cursor:default;">' +
-        '<span class="status-bar'+(activa?' good':' warning')+'"></span>' +
-        '<span class="row-main"><span class="title">Verificación en dos pasos</span><span class="sub">'+(activa?'Activada · te llega un correo cada vez que inicias sesión':'No activada · protege tu cuenta de superadmin')+'</span></span>' +
-        '<button class="btn '+(activa?'btn-danger':'btn-primary')+'" id="2fa-toggle-btn" style="flex:none;">'+(activa?'Desactivar':'Activar')+'</button>' +
-      '</div>';
-    document.getElementById('2fa-toggle-btn').addEventListener('click', function(){
-      requireFreshAuth(function(){ toggleDosPasosEmail(!activa); });
-    });
-  }
-
-  async function toggleDosPasosEmail(activar){
-    try{
-      await state.db.collection('configSuperadmin').doc(state.authUser.uid).set({ dosPasosEmail: activar }, { merge: true });
-      toast(activar ? 'Verificación en dos pasos activada' : 'Verificación en dos pasos desactivada');
-    }catch(e){ toast('No se pudo guardar: '+(e.code||''), true); }
   }
 
   function openEditarWhatsappSoporte(){
